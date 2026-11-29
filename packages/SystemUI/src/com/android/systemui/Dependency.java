@@ -54,7 +54,9 @@ import com.android.systemui.statusbar.phone.ScreenOffAnimationController;
 import com.android.systemui.statusbar.phone.SystemUIDialogManager;
 import com.android.systemui.statusbar.policy.BluetoothController;
 import com.android.systemui.statusbar.policy.DeviceProvisionedController;
+import com.android.systemui.statusbar.policy.FlashlightController;
 import com.android.systemui.statusbar.window.StatusBarWindowControllerStore;
+import com.android.systemui.screenrecord.ScreenRecordUxController;
 import com.android.systemui.tuner.TunerService;
 
 import dagger.Lazy;
@@ -154,6 +156,8 @@ public class Dependency {
     @Inject Lazy<StatusBarWindowControllerStore> mStatusBarWindowControllerStoreLazy;
     @Inject Lazy<SysUIStateDisplaysInteractor> mSysUIStateDisplaysInteractor;
     @Inject Lazy<LockscreenSmartspaceController> mLockscreenSmartspaceControllerLazy;
+    @Inject Lazy<FlashlightController> mFlashlightController;
+    @Inject Lazy<ScreenRecordUxController> mScreenRecordUxController;
 
     @Inject
     public Dependency() {
@@ -203,6 +207,8 @@ public class Dependency {
                 StatusBarWindowControllerStore.class, mStatusBarWindowControllerStoreLazy::get);
         mProviders.put(LockscreenSmartspaceController.class,
                 mLockscreenSmartspaceControllerLazy::get);
+        mProviders.put(FlashlightController.class, mFlashlightController::get);
+        mProviders.put(ScreenRecordUxController.class, mScreenRecordUxController::get);
 
         Dependency.setInstance(this);
     }

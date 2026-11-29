@@ -146,9 +146,13 @@ import com.android.systemui.qs.panels.ui.compose.EditMode
 import com.android.systemui.qs.panels.ui.compose.QuickQuickSettings
 import com.android.systemui.qs.panels.ui.compose.TileGrid
 import com.android.systemui.qs.shared.ui.QuickSettings.Elements
+import com.android.systemui.qs.ui.composable.OneUIEditMode
+import com.android.systemui.qs.ui.composable.OneUIQuickQuickSettingsLayout
+import com.android.systemui.qs.ui.composable.OneUIQuickSettingsLayout
 import com.android.systemui.qs.ui.composable.QuickSettingsShade
 import com.android.systemui.qs.ui.composable.QuickSettingsShade.systemGestureExclusionInShade
 import com.android.systemui.qs.ui.composable.QuickSettingsTheme
+import com.android.systemui.qs.ui.composable.rememberIsOneUiStyle
 import com.android.systemui.res.R
 import com.android.systemui.shade.ShadeDisplayAware
 import com.android.systemui.statusbar.policy.ConfigurationController
@@ -329,6 +333,10 @@ constructor(
                             quickQuickSettingsToQuickSettings(viewModel::animateTilesExpansion::get)
                         }
                         to(SceneKeys.EditMode) {
+                            spec = tween(durationMillis = EDIT_MODE_TIME_MILLIS)
+                            toEditMode()
+                        }
+                        from(SceneKeys.EditMode, QuickSettings) {
                             spec = tween(durationMillis = EDIT_MODE_TIME_MILLIS)
                             toEditMode()
                         }
@@ -758,7 +766,14 @@ constructor(
                         }
                     }
 
-                if (viewModel.isQsEnabled) {
+                val isOneUiStyle by rememberIsOneUiStyle()
+                if (isOneUiStyle) {
+                    OneUIQuickQuickSettingsLayout(
+                        qsContainerViewModel = viewModel.containerViewModel,
+                        media = Media,
+                        modifier = Modifier.padding(horizontal = qsHorizontalMargin()),
+                    )
+                } else if (viewModel.isQsEnabled) {
                     Box(
                         modifier =
                             Modifier.collapseExpandSemanticAction(
@@ -784,6 +799,7 @@ constructor(
     private fun ContentScope.QuickSettingsElement(modifier: Modifier = Modifier) {
         val qqsPadding = viewModel.qqsHeaderHeight
         val qsExtraPadding = dimensionResource(R.dimen.qs_panel_padding_top)
+        val isOneUiStyle by rememberIsOneUiStyle()
         Column(
             modifier =
                 modifier.collapseExpandSemanticAction(
@@ -907,36 +923,57 @@ constructor(
                                     )
                                 }
                             }
-                        Box(
-                            modifier =
-                                Modifier.fillMaxWidth()
-                                    .sysuiResTag(ResIdTags.quickSettingsPanel)
-                                    .padding(
-                                        top = QuickSettingsShade.Dimensions.VerticalPadding,
-                                        start = qsHorizontalMargin(),
-                                        end = qsHorizontalMargin(),
-                                    )
-                        ) {
-                            QuickSettingsLayout(
-                                brightness =
-                                    if (viewModel.isBrightnessSliderVisible) {
-                                        { BrightnessSlider() }
-                                    } else {
-                                        {}
-                                    },
-                                tiles = TileGrid,
+                        if (isOneUiStyle) {
+                            OneUIQuickSettingsLayout(
+                                qsContainerViewModel = containerViewModel,
+                                footerActionsViewModel = viewModel.footerActionsViewModel,
                                 media = Media,
-                                mediaInRow = viewModel.qsMediaInRow,
+                                isScrollable = false,
+                                modifier =
+                                    Modifier.fillMaxWidth()
+                                        .sysuiResTag("quick_settings_panel_oneui"),
                             )
+                        } else {
+                            Box(
+                                modifier =
+                                    Modifier.fillMaxWidth()
+                                        .sysuiResTag(ResIdTags.quickSettingsPanel)
+                                        .padding(
+                                            top = QuickSettingsShade.Dimensions.VerticalPadding,
+                                            start = qsHorizontalMargin(),
+                                            end = qsHorizontalMargin(),
+                                        )
+                            ) {
+                                QuickSettingsLayout(
+                                    brightness =
+                                        if (viewModel.isBrightnessSliderVisible) {
+                                            { BrightnessSlider() }
+                                        } else {
+                                            {}
+                                        },
+                                    tiles = TileGrid,
+                                    media = Media,
+                                    mediaInRow = viewModel.qsMediaInRow,
+                                )
+                            }
                         }
                     }
                 }
-                QuickSettingsTheme {
+                if (!isOneUiStyle) {
+                    QuickSettingsTheme {
+                        Element(
+                            Elements.FooterActions,
+                            Modifier.sysuiResTag(ResIdTags.qsFooterActions),
+                        ) {
+                            FooterActions(viewModel = viewModel.footerActionsViewModel)
+                        }
+                    }
+                } else {
                     Element(
                         Elements.FooterActions,
                         Modifier.sysuiResTag(ResIdTags.qsFooterActions),
                     ) {
-                        FooterActions(viewModel = viewModel.footerActionsViewModel)
+                        Spacer(Modifier.height { 0 })
                     }
                 }
             }
@@ -946,16 +983,24 @@ constructor(
 
     @Composable
     private fun EditModeElement(modifier: Modifier = Modifier) {
-        // No need for top padding, the Scaffold inside takes care of the correct insets
-        val horizontalPadding = QuickSettingsShade.Dimensions.HorizontalPadding
-        EditMode(
-            viewModel = viewModel.containerViewModel.editModeViewModel,
-            modifier =
-                modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = { horizontalPadding.roundToPx() })
-                    .padding(top = { viewModel.qqsHeaderHeight }),
-        )
+        val isOneUiStyle by rememberIsOneUiStyle()
+        if (isOneUiStyle) {
+            OneUIEditMode(
+                viewModel = viewModel.containerViewModel.editModeViewModel,
+                modifier = modifier.fillMaxSize(),
+            )
+        } else {
+            // No need for top padding, the Scaffold inside takes care of the correct insets
+            val horizontalPadding = QuickSettingsShade.Dimensions.HorizontalPadding
+            EditMode(
+                viewModel = viewModel.containerViewModel.editModeViewModel,
+                modifier =
+                    modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = { horizontalPadding.roundToPx() })
+                        .padding(top = { viewModel.qqsHeaderHeight }),
+            )
+        }
     }
 
     private fun Modifier.collapseExpandSemanticAction(label: String): Modifier {

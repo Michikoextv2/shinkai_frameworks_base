@@ -29,8 +29,12 @@ public class SysuiRestartReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         if (ACTION.equals(intent.getAction())) {
-            String pkg = intent.getData().toString().substring(10);
-            NotificationManager.from(context).cancel(pkg, SystemMessage.NOTE_PLUGIN);
+            try {
+                if (intent.getData() != null) {
+                    String pkg = intent.getData().toString().substring(10);
+                    NotificationManager.from(context).cancel(pkg, SystemMessage.NOTE_PLUGIN);
+                }
+            } catch (Throwable ignored) {}
             Process.killProcess(Process.myPid());
         }
     }

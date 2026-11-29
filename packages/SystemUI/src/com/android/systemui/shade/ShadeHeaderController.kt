@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ComposeView
 import androidx.constraintlayout.motion.widget.MotionLayout
+import androidx.constraintlayout.widget.ConstraintSet
 import androidx.core.view.doOnLayout
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.android.app.animation.Interpolators
@@ -484,15 +485,49 @@ constructor(
 
     private fun loadConstraints() {
         // Use resources.getXml instead of passing the resource id due to bug b/205018300
-        header
-            .getConstraintSet(QQS_HEADER_CONSTRAINT)
-            .load(context, resources.getXml(R.xml.qqs_header))
-        header
-            .getConstraintSet(QS_HEADER_CONSTRAINT)
-            .load(context, resources.getXml(R.xml.qs_header))
-        header
-            .getConstraintSet(LARGE_SCREEN_HEADER_CONSTRAINT)
-            .load(context, resources.getXml(R.xml.large_screen_shade_header))
+        val qqsConstraint = header.getConstraintSet(QQS_HEADER_CONSTRAINT)
+        qqsConstraint.load(context, resources.getXml(R.xml.qqs_header))
+        val qsConstraint = header.getConstraintSet(QS_HEADER_CONSTRAINT)
+        qsConstraint.load(context, resources.getXml(R.xml.qs_header))
+        val largeScreenConstraint = header.getConstraintSet(LARGE_SCREEN_HEADER_CONSTRAINT)
+        largeScreenConstraint.load(context, resources.getXml(R.xml.large_screen_shade_header))
+
+        val isOneUi = try {
+            android.provider.Settings.System.getInt(header.context.contentResolver, "qs_oneui_style", 0) == 1
+        } catch (_: Throwable) {
+            false
+        }
+        if (isOneUi) {
+            applyOneUiConstraints(qqsConstraint)
+            applyOneUiConstraints(qsConstraint)
+            applyOneUiConstraints(largeScreenConstraint)
+        }
+    }
+
+    private fun applyOneUiConstraints(constraintSet: ConstraintSet) {
+        constraintSet.setVisibility(R.id.date, View.GONE)
+        constraintSet.setAlpha(R.id.date, 0f)
+        constraintSet.setVisibility(R.id.clock, View.GONE)
+        constraintSet.setAlpha(R.id.clock, 0f)
+        constraintSet.setVisibility(R.id.carrier_group, View.GONE)
+        constraintSet.setAlpha(R.id.carrier_group, 0f)
+
+        // Lock system icons to top status bar guideline so battery/wifi/signal never get clipped or drowned
+        constraintSet.clear(R.id.shade_header_system_icons, ConstraintSet.TOP)
+        constraintSet.clear(R.id.shade_header_system_icons, ConstraintSet.BOTTOM)
+        constraintSet.clear(R.id.shade_header_system_icons, ConstraintSet.START)
+        constraintSet.clear(R.id.shade_header_system_icons, ConstraintSet.END)
+        constraintSet.connect(R.id.shade_header_system_icons, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
+        constraintSet.connect(R.id.shade_header_system_icons, ConstraintSet.BOTTOM, R.id.qqs_header_bottom_guideline, ConstraintSet.BOTTOM)
+        constraintSet.connect(R.id.shade_header_system_icons, ConstraintSet.END, R.id.end_guide, ConstraintSet.END)
+        constraintSet.constrainWidth(R.id.shade_header_system_icons, ConstraintSet.WRAP_CONTENT)
+
+        constraintSet.clear(R.id.privacy_container, ConstraintSet.TOP)
+        constraintSet.clear(R.id.privacy_container, ConstraintSet.BOTTOM)
+        constraintSet.clear(R.id.privacy_container, ConstraintSet.END)
+        constraintSet.connect(R.id.privacy_container, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
+        constraintSet.connect(R.id.privacy_container, ConstraintSet.BOTTOM, R.id.qqs_header_bottom_guideline, ConstraintSet.BOTTOM)
+        constraintSet.connect(R.id.privacy_container, ConstraintSet.END, R.id.end_guide, ConstraintSet.END)
     }
 
     private fun updateColors() {
@@ -507,6 +542,15 @@ constructor(
     }
 
     private fun updateCarrierGroupPadding() {
+        val isOneUi = try {
+            android.provider.Settings.System.getInt(header.context.contentResolver, "qs_oneui_style", 0) == 1
+        } catch (_: Throwable) {
+            false
+        }
+        if (isOneUi) {
+            mShadeCarrierGroup.setPaddingRelative(0, 0, 0, 0)
+            return
+        }
         clock.doOnLayout {
             val maxClockWidth =
                 (clock.width * resources.getFloat(R.dimen.qqs_expand_clock_scale)).toInt()
@@ -621,7 +665,26 @@ constructor(
     private fun updatePosition() {
         if (!largeScreenActive && visible) {
             logInstantEvent("updatePosition: $qsExpandedFraction")
-            header.progress = qsExpandedFraction
+            val isOneUi = try {
+                android.provider.Settings.System.getInt(header.context.contentResolver, "qs_oneui_style", 0) == 1
+            } catch (_: Throwable) {
+                false
+            }
+            if (isOneUi) {
+                header.progress = 0f
+                clock.alpha = 0f
+                date.alpha = 0f
+                clock.visibility = View.GONE
+                date.visibility = View.GONE
+                mShadeCarrierGroup.alpha = 0f
+                mShadeCarrierGroup.visibility = View.GONE
+                showBatteryEstimate.value = false
+            } else {
+                header.progress = qsExpandedFraction
+                clock.visibility = View.VISIBLE
+                date.visibility = View.VISIBLE
+                mShadeCarrierGroup.visibility = View.VISIBLE
+            }
             updateBatteryMode()
         }
     }

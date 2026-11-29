@@ -7134,6 +7134,13 @@ public final class Settings {
         @Readable
         public static final String ADVANCED_REBOOT = "advanced_reboot";
 
+        /**
+         * Whether to enable enhanced power menu
+         * @hide
+         */
+        @Readable
+        public static final String ENHANCED_POWER_MENU = "enhanced_power_menu";
+
          /**
          * Current status of whether gestures are locked
          * @hide

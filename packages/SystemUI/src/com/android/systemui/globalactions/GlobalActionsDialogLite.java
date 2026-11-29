@@ -56,6 +56,7 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.media.AudioManager;
+import android.net.ConnectivityManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -97,6 +98,9 @@ import android.widget.ListPopupWindow;
 import android.widget.TextView;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
+import android.view.HapticFeedbackConstants;
+import android.view.WindowManagerGlobal;
+import android.view.animation.OvershootInterpolator;
 
 import androidx.annotation.NonNull;
 import androidx.lifecycle.Lifecycle;
@@ -135,6 +139,8 @@ import com.android.systemui.globalactions.shared.model.GlobalActionType;
 import com.android.systemui.globalactions.shared.model.GlobalActionsEvent;
 import com.android.systemui.plugins.ActivityStarter;
 import com.android.systemui.deviceentry.domain.interactor.DeviceEntryInteractor;
+import com.android.systemui.Dependency;
+import com.android.systemui.statusbar.policy.FlashlightController;
 import com.android.systemui.plugins.GlobalActions.GlobalActionsManager;
 import com.android.systemui.plugins.GlobalActionsPanelPlugin;
 import com.android.systemui.scene.shared.flag.SceneContainerFlag;
@@ -906,6 +912,7 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
                 this::onRefresh,
                 () -> rescheduleBurnInTimeout(mGlobalActionDialogTimeout)
         );
+        mDelegate.setParent(this);
         SystemUIDialog dialog = mDelegate.createDialog();
 
         dialog.setOnDismissListener(this);
@@ -2786,6 +2793,9 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
         @Nullable
         SystemUIDialog mCurrentDialog;
         private GlobalActionsLayoutLite mGlobalActionsLayout;
+        private ViewGroup mEnhancedRoot;
+        private ViewGroup mEnhancedContent;
+        private ViewGroup mEnhancedAdvContainer;
         @Nullable
         private ScrimDrawable mBackgroundDrawable;
         @Nullable
@@ -2795,8 +2805,22 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
         @Nullable
         private ListPopupWindow mOverflowPopup;
         private float mInitialWindowDimAmount;
+        @Nullable
+        private FlashlightController.FlashlightListener mTorchListener;
+        @Nullable
+        private ContentObserver mAirplaneContentObserver;
+        @Nullable
+        private GlobalActionsDialogLite mParent;
+
+        public void setParent(@NonNull GlobalActionsDialogLite parent) {
+            mParent = parent;
+        }
 
         private final OnBackInvokedCallback mOnBackInvokedCallback = () -> {
+            if (mEnhancedAdvContainer != null && mEnhancedAdvContainer.getVisibility() == View.VISIBLE) {
+                showMainEnhancedMenu();
+                return;
+            }
             logOnBackInvocation();
             dismiss();
         };
@@ -2987,6 +3011,14 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
         }
 
         private void initializeLayout(@NonNull SystemUIDialog dialog) {
+            boolean isEnhanced = Settings.System.getIntForUser(
+                    dialog.getContext().getContentResolver(),
+                    "enhanced_power_menu", 1, UserHandle.USER_CURRENT) == 1;
+            if (isEnhanced) {
+                initializeEnhancedLayout(dialog);
+                return;
+            }
+
             dialog.setContentView(com.android.systemui.res.R.layout.global_actions_grid_lite);
             fixNavBarClipping(dialog);
 
@@ -3047,6 +3079,404 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
             }
         }
 
+        private void initializeEnhancedLayout(@NonNull SystemUIDialog dialog) {
+            dialog.setContentView(com.android.systemui.res.R.layout.global_actions_enhanced_menu);
+            fixNavBarClipping(dialog);
+
+            mEnhancedRoot = dialog.findViewById(com.android.systemui.res.R.id.global_actions_enhanced_root);
+            mEnhancedContent = dialog.findViewById(com.android.systemui.res.R.id.power_menu_card_container);
+            mEnhancedAdvContainer = dialog.findViewById(com.android.systemui.res.R.id.advanced_reboot_container);
+
+            if (mEnhancedRoot != null) {
+                mEnhancedRoot.setOnClickListener(v -> {
+                    if (mEnhancedAdvContainer != null && mEnhancedAdvContainer.getVisibility() == View.VISIBLE) {
+                        showMainEnhancedMenu();
+                    } else {
+                        mUiEventLogger.log(GlobalActionsEvent.GA_CLOSE_TAP_OUTSIDE);
+                        dismiss();
+                    }
+                });
+            }
+
+            if (mEnhancedContent != null) {
+                mEnhancedContent.setOnClickListener(v -> {
+                    // Prevent dismiss when tapping inside menu cards
+                });
+            }
+
+            if (mEnhancedAdvContainer != null) {
+                mEnhancedAdvContainer.setOnClickListener(v -> {
+                    // Prevent dismiss when tapping inside advanced reboot card
+                });
+            }
+
+            setupEnhancedSlider(dialog);
+            setupEnhancedCards(dialog);
+            setupEnhancedControls(dialog);
+            setupEnhancedAdvancedReboot(dialog);
+
+            if (mBackgroundDrawable == null) {
+                mBackgroundDrawable = new ScrimDrawable();
+            }
+
+            int user = mSelectedUserInteractor.getSelectedUserId();
+            boolean userHasTrust = mKeyguardUpdateMonitor.getUserHasTrust(user);
+            if (mKeyguardShowing && userHasTrust) {
+                mLockPatternUtils.requireCredentialEntry(user);
+            }
+        }
+
+        private void setupEnhancedSlider(@NonNull SystemUIDialog dialog) {
+            final View sliderTrack = dialog.findViewById(com.android.systemui.res.R.id.power_slider_track);
+            final View sliderPuck = dialog.findViewById(com.android.systemui.res.R.id.power_slider_puck);
+            final TextView labelTitle = dialog.findViewById(com.android.systemui.res.R.id.power_slider_label_title);
+            final TextView labelSub = dialog.findViewById(com.android.systemui.res.R.id.power_slider_label_sub);
+
+            if (sliderTrack == null || sliderPuck == null) return;
+
+            final float[] initialTouchX = new float[1];
+            final boolean[] isDragging = new boolean[1];
+
+            sliderPuck.setOnTouchListener(new View.OnTouchListener() {
+                @Override
+                public boolean onTouch(View v, MotionEvent event) {
+                    mRescheduleBurnInTimeout.run();
+                    float maxSlide = Math.max(120f, sliderTrack.getWidth() - sliderPuck.getWidth() - sliderTrack.getPaddingStart() - sliderTrack.getPaddingEnd());
+
+                    switch (event.getActionMasked()) {
+                        case MotionEvent.ACTION_DOWN:
+                            initialTouchX[0] = event.getRawX();
+                            isDragging[0] = false;
+                            sliderPuck.animate().scaleX(1.08f).scaleY(1.08f).setDuration(120).start();
+                            return true;
+
+                        case MotionEvent.ACTION_MOVE:
+                            float dx = initialTouchX[0] - event.getRawX();
+                            if (dx > 8f || isDragging[0]) {
+                                isDragging[0] = true;
+                                float clampedDx = Math.max(0f, Math.min(maxSlide, dx));
+                                sliderPuck.setTranslationX(-clampedDx);
+
+                                float progress = clampedDx / maxSlide;
+                                if (labelTitle != null) labelTitle.setAlpha(Math.max(0.15f, 1f - progress * 1.2f));
+                                if (labelSub != null) labelSub.setAlpha(Math.max(0.1f, 1f - progress * 1.4f));
+                            }
+                            return true;
+
+                        case MotionEvent.ACTION_UP:
+                        case MotionEvent.ACTION_CANCEL:
+                            sliderPuck.animate().scaleX(1.0f).scaleY(1.0f).setDuration(150).start();
+                            float dragged = -sliderPuck.getTranslationX();
+                            if (dragged >= maxSlide * 0.42f) {
+                                sliderPuck.performHapticFeedback(HapticFeedbackConstants.CONFIRM);
+                                sliderPuck.animate()
+                                        .translationX(-maxSlide)
+                                        .setDuration(140)
+                                        .withEndAction(() -> {
+                                            mUiEventLogger.log(GlobalActionsEvent.GA_SHUTDOWN_PRESS);
+                                            dismissWithoutAnimation();
+                                            if (mParent != null && mParent.mWindowManagerFuncs != null) {
+                                                mParent.mWindowManagerFuncs.shutdown();
+                                            }
+                                        }).start();
+                            } else if (!isDragging[0] && event.getActionMasked() == MotionEvent.ACTION_UP) {
+                                sliderPuck.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+                                sliderPuck.animate()
+                                        .translationX(-maxSlide)
+                                        .setDuration(260)
+                                        .withEndAction(() -> {
+                                            sliderPuck.performHapticFeedback(HapticFeedbackConstants.CONFIRM);
+                                            mUiEventLogger.log(GlobalActionsEvent.GA_SHUTDOWN_PRESS);
+                                            dismissWithoutAnimation();
+                                            if (mParent != null && mParent.mWindowManagerFuncs != null) {
+                                                mParent.mWindowManagerFuncs.shutdown();
+                                            }
+                                        }).start();
+                            } else {
+                                sliderPuck.animate()
+                                        .translationX(0f)
+                                        .setDuration(240)
+                                        .setInterpolator(new OvershootInterpolator(1.2f))
+                                        .start();
+                                if (labelTitle != null) labelTitle.animate().alpha(1f).setDuration(200).start();
+                                if (labelSub != null) labelSub.animate().alpha(1f).setDuration(200).start();
+                            }
+                            return true;
+                    }
+                    return false;
+                }
+            });
+        }
+
+        private void setupEnhancedCards(@NonNull SystemUIDialog dialog) {
+            View cardRestart = dialog.findViewById(com.android.systemui.res.R.id.card_restart);
+            View cardLockdown = dialog.findViewById(com.android.systemui.res.R.id.card_lockdown);
+            View cardEmergency = dialog.findViewById(com.android.systemui.res.R.id.card_emergency);
+
+            if (cardRestart != null) {
+                cardRestart.setOnClickListener(v -> {
+                    mRescheduleBurnInTimeout.run();
+                    if (mParent != null && mParent.shouldShowRestartSubmenu(dialog.getContext())) {
+                        showEnhancedAdvancedRebootMenu();
+                    } else {
+                        mUiEventLogger.log(GlobalActionsEvent.GA_REBOOT_PRESS);
+                        dismissWithoutAnimation();
+                        if (mParent != null && mParent.mWindowManagerFuncs != null) {
+                            mParent.mWindowManagerFuncs.reboot(false, null);
+                        }
+                    }
+                });
+
+                cardRestart.setOnLongClickListener(v -> {
+                    mRescheduleBurnInTimeout.run();
+                    mUiEventLogger.log(GlobalActionsEvent.GA_REBOOT_LONG_PRESS);
+                    if (mParent != null && mParent.mUserManager != null && mParent.mUserTracker != null
+                            && !mParent.mUserManager.hasUserRestrictionForUser(UserManager.DISALLOW_SAFE_BOOT,
+                            mParent.mUserTracker.getUserHandle())) {
+                        dismissWithoutAnimation();
+                        if (mParent != null && mParent.mWindowManagerFuncs != null) {
+                            mParent.mWindowManagerFuncs.reboot(true, null);
+                        }
+                        return true;
+                    }
+                    return false;
+                });
+            }
+
+            if (cardLockdown != null) {
+                cardLockdown.setOnClickListener(v -> {
+                    mRescheduleBurnInTimeout.run();
+                    dismissWithoutAnimation();
+                    mLockPatternUtils.requireCredentialEntry(UserHandle.USER_ALL);
+                    try {
+                        WindowManagerGlobal.getWindowManagerService().lockNow(null);
+                    } catch (RemoteException ignored) {}
+                });
+            }
+
+            if (cardEmergency != null) {
+                cardEmergency.setOnClickListener(v -> {
+                    mRescheduleBurnInTimeout.run();
+                    dismissWithoutAnimation();
+                    if (mParent != null && mParent.mMetricsLogger != null) {
+                        mParent.mMetricsLogger.action(MetricsEvent.ACTION_EMERGENCY_DIALER_FROM_POWER_MENU);
+                    }
+                    mUiEventLogger.log(GlobalActionsEvent.GA_EMERGENCY_DIALER_PRESS);
+                    if (mParent != null && mParent.mTelecomManager != null && mParent.mUserTracker != null) {
+                        mShadeController.cancelExpansionAndCollapseShade();
+                        Intent intent = mParent.mTelecomManager.createLaunchEmergencyDialerIntent(null);
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                                | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+                                | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                        intent.putExtra(EmergencyDialerConstants.EXTRA_ENTRY_TYPE,
+                                EmergencyDialerConstants.ENTRY_TYPE_POWER_MENU);
+                        mContext.startActivityAsUser(intent, mParent.mUserTracker.getUserHandle());
+                    } else if (mParent != null && mParent.mEmergencyAffordanceManager != null
+                            && mParent.mEmergencyAffordanceManager.needsEmergencyAffordance()) {
+                        mParent.mEmergencyAffordanceManager.performEmergencyCall();
+                    }
+                });
+            }
+        }
+
+        private void setupEnhancedControls(@NonNull SystemUIDialog dialog) {
+            View btnTorch = dialog.findViewById(com.android.systemui.res.R.id.btn_torch);
+            TextView txtTorchStatus = dialog.findViewById(com.android.systemui.res.R.id.txt_torch_status);
+            ImageView imgTorchIcon = dialog.findViewById(com.android.systemui.res.R.id.img_torch_icon);
+            View btnAirplane = dialog.findViewById(com.android.systemui.res.R.id.btn_airplane);
+            TextView txtAirplaneStatus = dialog.findViewById(com.android.systemui.res.R.id.txt_airplane_status);
+            ImageView imgAirplaneIcon = dialog.findViewById(com.android.systemui.res.R.id.img_airplane_icon);
+
+            final int activeTorchColor = mContext.getColor(android.R.color.system_accent1_200);
+            final int activeAirplaneColor = mContext.getColor(android.R.color.system_accent2_200);
+            final int inactiveStatusColor = mContext.getColor(android.R.color.system_neutral2_300);
+            final int inactiveIconColor = mContext.getColor(android.R.color.system_neutral1_100);
+
+            // Setup Flashlight (Senter) - 100% Real hardware toggle
+            FlashlightController flashlightController = Dependency.get(FlashlightController.class);
+            if (btnTorch != null && flashlightController != null) {
+                final Runnable updateTorchUi = () -> {
+                    boolean isEnabled = flashlightController.isEnabled();
+                    btnTorch.setBackgroundResource(isEnabled
+                            ? com.android.systemui.res.R.drawable.power_menu_control_torch_on_bg
+                            : com.android.systemui.res.R.drawable.power_menu_control_off_bg);
+                    if (txtTorchStatus != null) {
+                        txtTorchStatus.setText(isEnabled
+                                ? com.android.systemui.res.R.string.power_menu_torch_on
+                                : com.android.systemui.res.R.string.power_menu_torch_off);
+                        txtTorchStatus.setTextColor(isEnabled ? activeTorchColor : inactiveStatusColor);
+                    }
+                    if (imgTorchIcon != null) {
+                        imgTorchIcon.setImageTintList(ColorStateList.valueOf(isEnabled ? activeTorchColor : inactiveIconColor));
+                    }
+                };
+
+                updateTorchUi.run();
+
+                mTorchListener = new FlashlightController.FlashlightListener() {
+                    @Override
+                    public void onFlashlightChanged(boolean enabled) {
+                        btnTorch.post(updateTorchUi);
+                    }
+
+                    @Override
+                    public void onFlashlightError() {
+                        btnTorch.post(updateTorchUi);
+                    }
+
+                    @Override
+                    public void onFlashlightAvailabilityChanged(boolean available) {
+                        btnTorch.post(updateTorchUi);
+                    }
+
+                    @Override
+                    public void onFlashlightStrengthChanged(int level) {
+                    }
+                };
+                flashlightController.addCallback(mTorchListener);
+
+                btnTorch.setOnClickListener(v -> {
+                    v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+                    mRescheduleBurnInTimeout.run();
+                    boolean newState = !flashlightController.isEnabled();
+                    flashlightController.setFlashlight(newState);
+                    updateTorchUi.run();
+                });
+            }
+
+            // Setup Airplane Mode (Mode Pesawat) - 100% Real network toggle
+            ConnectivityManager cm = mContext.getSystemService(ConnectivityManager.class);
+            if (btnAirplane != null) {
+                final Runnable updateAirplaneUi = () -> {
+                    int mode = Settings.Global.getInt(
+                            mContext.getContentResolver(),
+                            Settings.Global.AIRPLANE_MODE_ON, 0);
+                    boolean isAirplaneOn = mode != 0;
+                    btnAirplane.setBackgroundResource(isAirplaneOn
+                            ? com.android.systemui.res.R.drawable.power_menu_control_airplane_on_bg
+                            : com.android.systemui.res.R.drawable.power_menu_control_off_bg);
+                    if (txtAirplaneStatus != null) {
+                        txtAirplaneStatus.setText(isAirplaneOn
+                                ? com.android.systemui.res.R.string.power_menu_airplane_on
+                                : com.android.systemui.res.R.string.power_menu_airplane_off);
+                        txtAirplaneStatus.setTextColor(isAirplaneOn ? activeAirplaneColor : inactiveStatusColor);
+                    }
+                    if (imgAirplaneIcon != null) {
+                        imgAirplaneIcon.setImageTintList(ColorStateList.valueOf(isAirplaneOn ? activeAirplaneColor : inactiveIconColor));
+                    }
+                };
+
+                updateAirplaneUi.run();
+
+                mAirplaneContentObserver = new ContentObserver(new Handler(mContext.getMainLooper())) {
+                    @Override
+                    public void onChange(boolean selfChange) {
+                        btnAirplane.post(updateAirplaneUi);
+                    }
+                };
+                mContext.getContentResolver().registerContentObserver(
+                        Settings.Global.getUriFor(Settings.Global.AIRPLANE_MODE_ON),
+                        false,
+                        mAirplaneContentObserver);
+
+                btnAirplane.setOnClickListener(v -> {
+                    v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+                    mRescheduleBurnInTimeout.run();
+                    int currentMode = Settings.Global.getInt(
+                            mContext.getContentResolver(),
+                            Settings.Global.AIRPLANE_MODE_ON, 0);
+                    boolean targetState = currentMode == 0;
+                    if (cm != null) {
+                        cm.setAirplaneMode(targetState);
+                    } else {
+                        Settings.Global.putInt(mContext.getContentResolver(),
+                                Settings.Global.AIRPLANE_MODE_ON, targetState ? 1 : 0);
+                        Intent intent = new Intent(Intent.ACTION_AIRPLANE_MODE_CHANGED);
+                        intent.putExtra("state", targetState);
+                        mContext.sendBroadcastAsUser(intent, UserHandle.ALL);
+                    }
+                    updateAirplaneUi.run();
+                });
+            }
+        }
+
+        private void setupEnhancedAdvancedReboot(@NonNull SystemUIDialog dialog) {
+            View advSystem = dialog.findViewById(com.android.systemui.res.R.id.adv_item_system);
+            View advRecovery = dialog.findViewById(com.android.systemui.res.R.id.adv_item_recovery);
+            View advBootloader = dialog.findViewById(com.android.systemui.res.R.id.adv_item_bootloader);
+            View advSystemUI = dialog.findViewById(com.android.systemui.res.R.id.adv_item_systemui);
+            View advBack = dialog.findViewById(com.android.systemui.res.R.id.adv_item_back);
+
+            if (advSystem != null) {
+                advSystem.setOnClickListener(v -> {
+                    dismissWithoutAnimation();
+                    if (mParent != null && mParent.mWindowManagerFuncs != null) {
+                        mParent.mWindowManagerFuncs.reboot(false, null);
+                    }
+                });
+            }
+
+            if (advRecovery != null) {
+                advRecovery.setOnClickListener(v -> {
+                    dismissWithoutAnimation();
+                    if (mParent != null && mParent.mWindowManagerFuncs != null) {
+                        mParent.mWindowManagerFuncs.reboot(false, PowerManager.REBOOT_RECOVERY);
+                    }
+                });
+            }
+
+            if (advBootloader != null) {
+                advBootloader.setOnClickListener(v -> {
+                    dismissWithoutAnimation();
+                    if (mParent != null && mParent.mWindowManagerFuncs != null) {
+                        mParent.mWindowManagerFuncs.reboot(false, PowerManager.REBOOT_BOOTLOADER);
+                    }
+                });
+            }
+
+            if (advSystemUI != null) {
+                advSystemUI.setOnClickListener(v -> {
+                    dismissWithoutAnimation();
+                    if (mParent != null && mParent.mWindowManagerFuncs != null) {
+                        mParent.mWindowManagerFuncs.onGlobalActionsHidden();
+                    }
+                    Process.killProcess(Process.myPid());
+                });
+            }
+
+            if (advBack != null) {
+                advBack.setOnClickListener(v -> showMainEnhancedMenu());
+            }
+        }
+
+        private void showMainEnhancedMenu() {
+            if (mEnhancedAdvContainer != null) {
+                mEnhancedAdvContainer.animate().alpha(0f).translationY(30f).setDuration(180).withEndAction(() -> {
+                    mEnhancedAdvContainer.setVisibility(View.GONE);
+                    if (mEnhancedContent != null) {
+                        mEnhancedContent.setVisibility(View.VISIBLE);
+                        mEnhancedContent.setAlpha(0f);
+                        mEnhancedContent.setTranslationY(-30f);
+                        mEnhancedContent.animate().alpha(1f).translationY(0f).setDuration(220).start();
+                    }
+                }).start();
+            }
+        }
+
+        private void showEnhancedAdvancedRebootMenu() {
+            if (mEnhancedContent != null) {
+                mEnhancedContent.animate().alpha(0f).translationY(-30f).setDuration(180).withEndAction(() -> {
+                    mEnhancedContent.setVisibility(View.GONE);
+                    if (mEnhancedAdvContainer != null) {
+                        mEnhancedAdvContainer.setVisibility(View.VISIBLE);
+                        mEnhancedAdvContainer.setAlpha(0f);
+                        mEnhancedAdvContainer.setTranslationY(30f);
+                        mEnhancedAdvContainer.animate().alpha(1f).translationY(0f).setDuration(220).start();
+                    }
+                }).start();
+            }
+        }
+
         private void fixNavBarClipping(@NonNull SystemUIDialog dialog) {
             ViewGroup content = dialog.findViewById(android.R.id.content);
             content.setClipChildren(false);
@@ -3088,7 +3518,9 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
 
         @Override
         public void onStart(@NonNull SystemUIDialog dialog) {
-            mGlobalActionsLayout.updateList();
+            if (mGlobalActionsLayout != null) {
+                mGlobalActionsLayout.updateList();
+            }
             mLightBarController.setGlobalActionsVisible(true);
 
             mColorExtractor.addOnColorsChangedListener(this);
@@ -3109,14 +3541,17 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
          * @param initialValue The initial unlock status of the device.
          */
         private void dismissWhenUnlockStatusChanges(boolean initialValue) {
-            collectFlow(
-                    mGlobalActionsLayout,
-                    mDeviceEntryInteractor.isUnlocked(),
-                    newValue -> {
-                        if (newValue != initialValue) {
-                            dismiss();
-                        }
-                    });
+            View target = mGlobalActionsLayout != null ? mGlobalActionsLayout : mEnhancedRoot;
+            if (target != null) {
+                collectFlow(
+                        target,
+                        mDeviceEntryInteractor.isUnlocked(),
+                        newValue -> {
+                            if (newValue != initialValue) {
+                                dismiss();
+                            }
+                        });
+            }
         }
 
         /**
@@ -3147,6 +3582,17 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
             mColorExtractor.removeOnColorsChangedListener(this);
             dialog.getOnBackInvokedDispatcher()
                     .unregisterOnBackInvokedCallback(mOnBackInvokedCallback);
+            if (mTorchListener != null) {
+                FlashlightController fc = Dependency.get(FlashlightController.class);
+                if (fc != null) {
+                    fc.removeCallback(mTorchListener);
+                }
+                mTorchListener = null;
+            }
+            if (mAirplaneContentObserver != null) {
+                mContext.getContentResolver().unregisterContentObserver(mAirplaneContentObserver);
+                mAirplaneContentObserver = null;
+            }
             if (DEBUG) Log.d(TAG, "OnBackInvokedCallback handler unregistered");
         }
 
@@ -3230,26 +3676,42 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
                 float progress = (float) valueAnimator.getAnimatedValue();
 
                 float alpha = isEnter ? progress : 1 - progress;
-                mGlobalActionsLayout.setAlpha(alpha);
+                if (mGlobalActionsLayout != null) {
+                    mGlobalActionsLayout.setAlpha(alpha);
+                } else if (mEnhancedContent != null) {
+                    mEnhancedContent.setAlpha(alpha);
+                    float scale = isEnter ? (0.92f + 0.08f * progress) : (1.0f - 0.08f * (1 - alpha));
+                    mEnhancedContent.setScaleX(scale);
+                    mEnhancedContent.setScaleY(scale);
+                    if (mEnhancedAdvContainer != null && mEnhancedAdvContainer.getVisibility() == View.VISIBLE) {
+                        mEnhancedAdvContainer.setAlpha(alpha);
+                        mEnhancedAdvContainer.setScaleX(scale);
+                        mEnhancedAdvContainer.setScaleY(scale);
+                    }
+                }
                 window.setDimAmount(mInitialWindowDimAmount * alpha);
 
                 // TODO(b/213872558): Support devices that don't have their power button on the
                 // right.
                 float translation =
                         isEnter ? translationPx * (1 - progress) : translationPx * progress;
-                switch (rotation) {
-                    case Surface.ROTATION_0:
-                        mGlobalActionsLayout.setTranslationX(translation);
-                        break;
-                    case Surface.ROTATION_90:
-                        mGlobalActionsLayout.setTranslationY(-translation);
-                        break;
-                    case Surface.ROTATION_180:
-                        mGlobalActionsLayout.setTranslationX(-translation);
-                        break;
-                    case Surface.ROTATION_270:
-                        mGlobalActionsLayout.setTranslationY(translation);
-                        break;
+                if (mGlobalActionsLayout != null) {
+                    switch (rotation) {
+                        case Surface.ROTATION_0:
+                            mGlobalActionsLayout.setTranslationX(translation);
+                            break;
+                        case Surface.ROTATION_90:
+                            mGlobalActionsLayout.setTranslationY(-translation);
+                            break;
+                        case Surface.ROTATION_180:
+                            mGlobalActionsLayout.setTranslationX(-translation);
+                            break;
+                        case Surface.ROTATION_270:
+                            mGlobalActionsLayout.setTranslationY(translation);
+                            break;
+                    }
+                } else if (mEnhancedContent != null) {
+                    mEnhancedContent.setTranslationY(isEnter ? (translation * 0.35f) : (-translation * 0.35f));
                 }
             });
 
@@ -3258,13 +3720,19 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
 
                 @Override
                 public void onAnimationStart(@NonNull Animator animation, boolean isReverse) {
-                    mPreviousLayerType = mGlobalActionsLayout.getLayerType();
-                    mGlobalActionsLayout.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+                    View target = mGlobalActionsLayout != null ? mGlobalActionsLayout : mEnhancedContent;
+                    if (target != null) {
+                        mPreviousLayerType = target.getLayerType();
+                        target.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+                    }
                 }
 
                 @Override
                 public void onAnimationEnd(Animator animation) {
-                    mGlobalActionsLayout.setLayerType(mPreviousLayerType, null);
+                    View target = mGlobalActionsLayout != null ? mGlobalActionsLayout : mEnhancedContent;
+                    if (target != null) {
+                        target.setLayerType(mPreviousLayerType, null);
+                    }
                     if (then != null) {
                         then.run();
                     }
@@ -3349,7 +3817,9 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
             dismissRestartOptions();
 
             // Update the list as the max number of items per row has probably changed.
-            mGlobalActionsLayout.updateList();
+            if (mGlobalActionsLayout != null) {
+                mGlobalActionsLayout.updateList();
+            }
         }
 
         private void onRotate(int from, int to) {

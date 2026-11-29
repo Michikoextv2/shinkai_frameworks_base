@@ -26,6 +26,7 @@ import android.annotation.IntDef;
 import android.app.Notification;
 import android.content.Context;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.content.res.Resources;
@@ -39,6 +40,7 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Icon;
 import android.os.Trace;
 import android.os.UserHandle;
+import android.provider.Settings;
 import android.service.notification.StatusBarNotification;
 import android.text.TextUtils;
 import android.util.FloatProperty;
@@ -372,11 +374,28 @@ public class StatusBarIconView extends AnimatedImageView implements StatusIconDi
      */
     public void setNotification(@Nullable StatusBarNotification notification,
             @Nullable CharSequence notificationContentDescription) {
+        boolean hadNotification = mNotification != null;
         mNotification = notification;
         if (!TextUtils.isEmpty(notificationContentDescription)) {
             setContentDescription(notificationContentDescription);
         }
         maybeUpdateIconScaleDimens();
+        if (!hadNotification && mNotification != null && isColoredNotificationIcon()) {
+            updateDrawable();
+            updateIconColor();
+        }
+    }
+
+    private boolean isColoredNotificationIcon() {
+        if (!isNotification() || mNotification == null) {
+            return false;
+        }
+        try {
+            return Settings.System.getInt(getContext().getContentResolver(),
+                    "notification_colored_icons", 0) == 1;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private boolean isNotification() {
@@ -511,6 +530,19 @@ public class StatusBarIconView extends AnimatedImageView implements StatusIconDi
 
     @Nullable
     private Drawable loadDrawable(Context context, StatusBarIcon statusBarIcon) {
+        if (isColoredNotificationIcon()) {
+            try {
+                String pkg = mNotification != null ? mNotification.getPackageName() : null;
+                if (pkg != null) {
+                    PackageManager pm = context.getPackageManager();
+                    Drawable appIcon = pm.getApplicationIcon(pkg);
+                    if (appIcon != null) {
+                        return appIcon;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
         if (statusBarIcon.preloadedIcon != null) {
             Drawable.ConstantState cached = statusBarIcon.preloadedIcon.getConstantState();
             if (cached != null) {
@@ -683,6 +715,15 @@ public class StatusBarIconView extends AnimatedImageView implements StatusIconDi
     private void updateIconColor() {
         if (mShowsConversation) {
             setColorFilter(null);
+            return;
+        }
+
+        if (isColoredNotificationIcon()) {
+            if (mDozeAmount > 0) {
+                mDozer.updateGrayscale(this, mDozeAmount);
+            } else {
+                setColorFilter(null);
+            }
             return;
         }
 

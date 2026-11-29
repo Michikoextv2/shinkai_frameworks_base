@@ -101,6 +101,24 @@ constructor(
 
     fun attach() {
         notifCollection.addCollectionListener(entryListener)
+        try {
+            val contentObserver = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean) {
+                    for (entry in notifCollection.allNotifs) {
+                        if (entry.icons.areIconsAvailable) {
+                            updateIconsSafe(entry)
+                        }
+                    }
+                }
+            }
+            shadeContext.contentResolver.registerContentObserver(
+                android.provider.Settings.System.getUriFor("notification_colored_icons"),
+                false,
+                contentObserver
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to register observer for colored notification icons", e)
+        }
     }
 
     private val entryListener =

@@ -28,6 +28,8 @@
     android:focusable="false"
     android:descendantFocusability="afterDescendants"
     android:accessibilityPaneTitle="@string/status_bar"
+    android:clipChildren="false"
+    android:clipToPadding="false"
     >
 
     <ImageView
@@ -181,5 +183,13 @@
             </com.android.keyguard.AlphaOptimizedLinearLayout>
         </FrameLayout>
     </LinearLayout>
+
+    <!-- Dynamic Island Charging Capsule (POCO F5 Punch-Hole Aligned) -->
+    <com.android.systemui.statusbar.phone.DynamicIslandChargingView
+        android:id="@+id/dynamic_island_charging"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal|center_vertical"
+        android:visibility="gone" />
 
 </com.android.systemui.statusbar.phone.PhoneStatusBarView>
